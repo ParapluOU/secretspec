@@ -45,6 +45,7 @@ DATABASE_URL = { description = "Production database", providers = ["prod_vault"]
 | [pass](/providers/pass/) | Unix `pass` password store | ✓ | ✓ | ✓ |
 | [gopass](/providers/gopass/) (0.15+) | `gopass` password store (git-synced, GPG-encrypted) | ✓ | ✓ | ✓ |
 | [protonpass](/providers/protonpass/) | Proton Pass | ✓ | ✓ | ✓ |
+| [passbolt](/providers/passbolt/) | Self-hosted Passbolt via `go-passbolt-cli` | ✓ | ✓ | ✓ |
 | [onepassword](/providers/onepassword/) | 1Password | ✓ | ✓ | ✓ |
 | [lastpass](/providers/lastpass/) | LastPass | ✓ | ✓ | ✓ |
 | [gcsm](/providers/gcsm/) | Google Cloud Secret Manager (requires the `gcsm` build feature) | ✓ | ✓ | ✓ |

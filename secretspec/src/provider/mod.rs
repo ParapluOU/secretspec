@@ -276,6 +276,7 @@ pub mod onepassword;
 #[cfg(feature = "openbao")]
 pub mod openbao;
 pub mod pass;
+pub mod passbolt;
 pub mod protonpass;
 #[cfg(feature = "vault")]
 pub mod vault;

@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Passbolt provider** (`passbolt://`): store and read secrets in a
+  self-hosted [Passbolt](https://www.passbolt.com/) server via the official
+  [`go-passbolt-cli`](https://github.com/passbolt/go-passbolt-cli). Convention
+  secrets map to a resource named `secretspec/{project}/{profile}/{key}` with
+  the value in the `password` field; a secret's `ref` can instead point at an
+  existing resource by id or name and pick a `field`
+  (`password`/`username`/`uri`/`description`).
 - The `required` field accepts `at_least_one` and `exactly_one` group tables,
   supporting overlapping alternative and mutually exclusive credentials
   across `check`, `run`, and SDK resolution.
@@ -233,7 +240,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   secretspec` works on Amazon Linux 2023, RHEL 8/9, and other distros with an
   older glibc, instead of the addon failing to load with "version `GLIBC_2.38'
   not found". ([#136](https://github.com/cachix/secretspec/issues/136))
-
 ## [0.14.0] - 2026-07-09
 
 ### Added
