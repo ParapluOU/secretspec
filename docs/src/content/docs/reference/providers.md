@@ -122,7 +122,7 @@ protonpass://Work/{project}/{profile}/{key}        # Custom vault and title temp
 **Prerequisites**: `pass-cli`, authenticated with `pass-cli login` (or `pass-cli login --pat $PAT` for CI)
 **Storage**: Note item titled `{project}/{profile}/{key}` inside the configured vault
 
-## Passbolt Provider
+## Passbolt Provider (0.17+)
 
 **URI**: `passbolt://[name-template][?folder=<id>&server=<address>]` - Stores secrets in self-hosted Passbolt via the official `go-passbolt-cli`
 
@@ -299,7 +299,7 @@ export SECRETSPEC_PROVIDER="dotenv:///config/.env"
 | Pass | ✅ GPG encryption | Local filesystem | ❌ No |
 | GoPass | ✅ GPG encryption | Local filesystem | ❌ No |
 | Proton Pass | ✅ End-to-end | Cloud (Proton) | ✅ Yes |
-| Passbolt | ✅ End-to-end | Self-hosted (Passbolt server) | ✅ Yes |
+| Passbolt (0.17+) | ✅ End-to-end | Self-hosted (Passbolt server) | ✅ Yes |
 | LastPass | ✅ End-to-end | Cloud (LastPass) | ✅ Yes |
 | OnePassword | ✅ End-to-end | Cloud (OnePassword) | ✅ Yes |
 | GCSM | ✅ Google-managed | Cloud (GCP) | ✅ Yes |

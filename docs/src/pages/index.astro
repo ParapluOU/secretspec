@@ -47,6 +47,7 @@ const providerMetadata: ProviderMetadata[] = [
   { slug: 'infisical', label: 'Infisical' },
   { slug: 'gopass', label: 'Gopass' },
   { slug: 'protonpass', label: 'Proton Pass' },
+  { slug: 'passbolt', label: 'Passbolt (0.17+)' },
   { icon: 'gnuprivacyguard', slug: 'pass', label: 'Pass (GPG)' },
   { icon: 'dotenv', slug: 'dotenv', label: '.env files' },
   { slug: 'env', label: 'Environment variables' },
@@ -142,6 +143,7 @@ $ secretspec config init
 ? Select your preferred provider backend:
 <span class="tok-pun">›</span> keyring: Uses system keychain (Recommended)
   infisical: Infisical secret management
+  passbolt: Passbolt self-hosted password manager (0.17+)
   openbao: OpenBao secret management (0.17+)
 <span class="tok-str">✓</span> Saved to ~/.config/secretspec/config.toml
 

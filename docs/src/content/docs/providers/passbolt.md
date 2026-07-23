@@ -3,6 +3,10 @@ title: Passbolt Provider
 description: Passbolt self-hosted password manager via go-passbolt-cli
 ---
 
+:::note[Version compatibility]
+The Passbolt provider is available in SecretSpec 0.17 and later.
+:::
+
 The Passbolt provider integrates with [Passbolt](https://www.passbolt.com/), the
 self-hosted, open-source password manager, via the official
 [`go-passbolt-cli`](https://github.com/passbolt/go-passbolt-cli) (`passbolt`).
@@ -22,9 +26,25 @@ secret material is ever written to `secretspec.toml` or to disk.
 
 The private key and passphrase are the bootstrap secrets that unlock every
 other secret, so they never belong in `secretspec.toml` or the provider URI.
-There are two ways to supply them.
+There are three ways to supply them.
 
-### Option A — secretspec-owned env vars (no separate CLI config)
+### Option A — provider credentials
+
+An alias can load the private key and passphrase from another provider:
+
+```toml title="secretspec.toml"
+[providers]
+keyring = "keyring://"
+passbolt = { uri = "passbolt://?server=https://pass.example.com",
+  credentials = { private_key_file = "keyring", passphrase = "keyring" } }
+```
+
+Supported credential names are `private_key_file`, `private_key`, and
+`passphrase`. An explicitly configured credential takes precedence over its
+environment-variable fallback. See [Provider credentials](/concepts/providers/#provider-credentials)
+for explicit-address sources and `config provider login`.
+
+### Option B — environment variables
 
 Set these in your environment (e.g. via your shell profile, a `.envrc`, or your
 CI secret store) and secretspec forwards them to the CLI for you — the
@@ -46,7 +66,7 @@ export SECRETSPEC_PASSBOLT_PASSPHRASE='<passphrase>'
 secretspec get STRIPE_SECRET_KEY --provider passbolt
 ```
 
-### Option B — the CLI's own configuration
+### Option C — the CLI's own configuration
 
 Run `passbolt configure` once; with none of the env vars above set, the
 provider inherits that configuration:
@@ -116,13 +136,16 @@ common case for "someone added the API key in Passbolt, I just want to read it":
 STRIPE_SECRET_KEY = { description = "Stripe key", ref = { item = "a9230ec4-5507-4870-b8b5-b3f500587e4c" }, providers = ["passbolt://?server=https://pass.example.com"] }
 
 # By resource name, reading a non-default field
-SERVICE_USER = { description = "Service account user", ref = { item = "Payments service account", field = "username" }, providers = ["passbolt"] }
+SERVICE_USER = { description = "Service account user", ref = { item = "Payments service account", field = "username" }, providers = ["passbolt://"] }
 ```
 
 Reads fetch the resource by id (or resolve the name to an id first) and decrypt
 the requested field. Writes update that field on the existing resource; a `ref`
-whose id resolves to nothing is an error (secretspec never creates a detached
+whose id or name resolves to nothing is an error (secretspec never creates a detached
 resource for an externally managed reference).
+
+Passbolt permits duplicate resource names. SecretSpec refuses an ambiguous
+name and asks you to use the resource UUID.
 
 ## Usage
 
@@ -145,3 +168,13 @@ $ secretspec run --provider passbolt -- npm start
   forwarded to the CLI (see [Authentication](#authentication)).
 - `SECRETSPEC_PASSBOLT_CLI_PATH`: path to the `passbolt` binary when it is not
   simply `passbolt` on `PATH`.
+
+## Write security limitation
+
+`go-passbolt-cli` currently accepts a resource value only through its
+`--password`, `--username`, `--uri`, or `--description` command-line flag.
+Consequently a value written by this provider is temporarily visible in the
+child process command line (for example through `ps` or `/proc`). Provider
+credentials themselves are passed through the child environment. Prefer
+human-provisioned, read-only Passbolt resources on multi-user hosts until the
+CLI provides a stdin-based write interface.

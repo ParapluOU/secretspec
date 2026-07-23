@@ -1,7 +1,8 @@
-use crate::provider::{Address, Provider, ProviderUrl};
+use crate::provider::{Address, Provider, ProviderCredentials, ProviderUrl, credential_or_env};
 use crate::{Result, SecretSpecError};
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
+use std::collections::HashMap;
 use std::io;
 use std::process::{Command, Stdio};
 
@@ -13,7 +14,10 @@ const DEFAULT_FIELD: &str = "password";
 /// Resource fields a native `ref` may address via its `field` coordinate. These
 /// are the standard Passbolt resource attributes; `password` is the secret, the
 /// rest are metadata that a `ref` can still pin (e.g. reading a stored `uri`).
-const KNOWN_FIELDS: &[&str] = &["password", "username", "uri", "description", "name"];
+const KNOWN_FIELDS: &[&str] = &["password", "username", "uri", "description"];
+const PRIVATE_KEY_FILE: &str = "private_key_file";
+const PRIVATE_KEY: &str = "private_key";
+const PASSPHRASE: &str = "passphrase";
 
 /// Environment variables that let secretspec supply the `passbolt` CLI's own
 /// credentials, so `secretspec.toml` stays secret-free and no separate
@@ -51,7 +55,6 @@ impl PassboltResource {
             "username" => &self.username,
             "uri" => &self.uri,
             "description" => &self.description,
-            "name" => &self.name,
             _ => &None,
         };
         value.clone().filter(|v| !v.is_empty())
@@ -192,6 +195,7 @@ impl TryFrom<&ProviderUrl> for PassboltConfig {
 /// [`ref`]: crate::config::NativeAddress
 pub struct PassboltProvider {
     config: PassboltConfig,
+    credentials: ProviderCredentials,
     /// Path to the `passbolt` binary. Override with the
     /// `SECRETSPEC_PASSBOLT_CLI_PATH` environment variable.
     cli_binary_path: String,
@@ -208,14 +212,17 @@ crate::register_provider! {
         "passbolt://secretspec/{project}/{profile}/{key}",
         "passbolt://?server=https://pass.example.com",
     ],
+    credential_names: [PRIVATE_KEY_FILE, PRIVATE_KEY, PASSPHRASE],
+    preflight: check_auth,
 }
 
 impl PassboltProvider {
     pub fn new(config: PassboltConfig) -> Self {
-        let cli_binary_path =
-            std::env::var("SECRETSPEC_PASSBOLT_CLI_PATH").unwrap_or_else(|_| "passbolt".to_string());
+        let cli_binary_path = std::env::var("SECRETSPEC_PASSBOLT_CLI_PATH")
+            .unwrap_or_else(|_| "passbolt".to_string());
         Self {
             config,
+            credentials: ProviderCredentials::new(),
             cli_binary_path,
         }
     }
@@ -250,9 +257,9 @@ impl PassboltProvider {
     fn cli_auth(&self) -> CliAuth {
         CliAuth {
             server: self.server_address(),
-            key_file: std::env::var(ENV_PRIVATE_KEY_FILE).ok(),
-            key_inline: std::env::var(ENV_PRIVATE_KEY).ok(),
-            passphrase: std::env::var(ENV_PASSPHRASE).ok(),
+            key_file: credential_or_env(&self.credentials, PRIVATE_KEY_FILE, ENV_PRIVATE_KEY_FILE),
+            key_inline: credential_or_env(&self.credentials, PRIVATE_KEY, ENV_PRIVATE_KEY),
+            passphrase: credential_or_env(&self.credentials, PASSPHRASE, ENV_PASSPHRASE),
         }
     }
 
@@ -290,6 +297,21 @@ impl PassboltProvider {
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
+            if stderr.contains("reading Password: EOF") {
+                return Err(SecretSpecError::ProviderOperationFailed(format!(
+                    "Passbolt needs a non-interactive private-key passphrase. Supply the \
+                     `passphrase` provider credential or set {ENV_PASSPHRASE} \
+                     (details: {})",
+                    stderr.trim()
+                )));
+            }
+            if stderr.contains("reading TOTP: EOF") {
+                return Err(SecretSpecError::ProviderOperationFailed(format!(
+                    "Passbolt MFA cannot prompt in this context. Configure go-passbolt-cli \
+                     with `--mfaMode noninteractive-totp` (details: {})",
+                    stderr.trim()
+                )));
+            }
             if stderr.contains("is not defined") || stderr.contains("serverAddress") {
                 return Err(SecretSpecError::ProviderOperationFailed(format!(
                     "Passbolt CLI is not configured. Run 'passbolt configure --serverAddress \
@@ -318,12 +340,17 @@ impl PassboltProvider {
             args.push(folder);
         }
         let output = self.run(&args)?;
-        let resources: Vec<PassboltResource> = serde_json::from_str(&output)
-            .map_err(|e| SecretSpecError::ProviderOperationFailed(e.to_string()))?;
-        Ok(resources
+        let resources: Vec<PassboltResource> = serde_json::from_str(&output)?;
+        let mut matches = resources
             .into_iter()
-            .find(|r| r.name.as_deref() == Some(name))
-            .and_then(|r| r.id))
+            .filter(|r| r.name.as_deref() == Some(name));
+        let first = matches.next().and_then(|r| r.id);
+        if matches.next().is_some() {
+            return Err(SecretSpecError::ProviderOperationFailed(format!(
+                "multiple Passbolt resources are named '{name}'; use a resource UUID to disambiguate"
+            )));
+        }
+        Ok(first)
     }
 
     /// Resolves an `item` coordinate (a resource id or a resource name) to a
@@ -341,9 +368,7 @@ impl PassboltProvider {
     /// reports absence).
     fn get_resource(&self, id: &str) -> Result<Option<PassboltResource>> {
         match self.run(&["get", "resource", "--id", id, "--json"]) {
-            Ok(output) => serde_json::from_str::<PassboltResource>(&output)
-                .map(Some)
-                .map_err(|e| SecretSpecError::ProviderOperationFailed(e.to_string())),
+            Ok(output) => Ok(Some(serde_json::from_str::<PassboltResource>(&output)?)),
             Err(SecretSpecError::ProviderOperationFailed(msg)) if is_not_found(&msg) => Ok(None),
             Err(e) => Err(e),
         }
@@ -353,6 +378,11 @@ impl PassboltProvider {
     /// -> `--password`). `field` is one of [`KNOWN_FIELDS`].
     fn field_flag(field: &str) -> String {
         format!("--{field}")
+    }
+
+    fn check_auth(&self) -> Result<()> {
+        self.run(&["list", "resource", "--json", "--column", "id"])?;
+        Ok(())
     }
 }
 
@@ -376,10 +406,7 @@ fn validate_field(field: &str) -> Result<&str> {
 /// HTTP 404 wrapped in the `getting resource:` context.
 fn is_not_found(msg: &str) -> bool {
     let lower = msg.to_lowercase();
-    lower.contains("404")
-        || lower.contains("not found")
-        || lower.contains("does not exist")
-        || lower.contains("could not find")
+    lower.contains("getting resource:") && lower.contains("api error (code 404)")
 }
 
 impl Provider for PassboltProvider {
@@ -403,6 +430,27 @@ impl Provider for PassboltProvider {
     /// versioned and have no vault/section concept, so only `field` is honored.
     fn supported_coords(&self) -> &'static [&'static str] {
         &["field"]
+    }
+
+    fn with_credentials(&mut self, credentials: ProviderCredentials) {
+        self.credentials = credentials;
+    }
+
+    fn auth_scope_key(&self) -> Option<String> {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let auth = self.cli_auth();
+        auth.key_inline.hash(&mut hasher);
+        auth.passphrase.hash(&mut hasher);
+        Some(format!(
+            "{:?}",
+            (
+                self.server_address(),
+                auth.key_file,
+                hasher.finish(),
+                &self.cli_binary_path
+            )
+        ))
     }
 
     fn name(&self) -> &'static str {
@@ -437,21 +485,39 @@ impl Provider for PassboltProvider {
     }
 
     fn get(&self, addr: Address<'_>) -> Result<Option<SecretString>> {
+        let native_item = match addr {
+            Address::Native(native) => Some(native.item.as_str()),
+            Address::Convention { .. } => None,
+        };
         let coords = self.resolve_coords(addr)?;
         let field = validate_field(coords.field.as_deref().unwrap_or(DEFAULT_FIELD))?;
 
         let Some(id) = self.resolve_id(&coords.item)? else {
+            if let Some(item) = native_item {
+                return Err(SecretSpecError::ProviderOperationFailed(format!(
+                    "Passbolt resource '{item}' does not exist or is not accessible"
+                )));
+            }
             return Ok(None);
         };
         let Some(resource) = self.get_resource(&id)? else {
+            if let Some(item) = native_item {
+                return Err(SecretSpecError::ProviderOperationFailed(format!(
+                    "Passbolt resource '{item}' does not exist or is not accessible"
+                )));
+            }
             return Ok(None);
         };
-        Ok(resource
-            .field(field)
-            .map(|v| SecretString::new(v.into())))
+        Ok(resource.field(field).map(|v| SecretString::new(v.into())))
     }
 
     fn set(&self, addr: Address<'_>, value: &SecretString) -> Result<()> {
+        self.check_writable(addr)?;
+        if value.expose_secret().is_empty() {
+            return Err(SecretSpecError::ProviderOperationFailed(
+                "Passbolt cannot persist an empty value".to_string(),
+            ));
+        }
         let coords = self.resolve_coords(addr)?;
         let field = validate_field(coords.field.as_deref().unwrap_or(DEFAULT_FIELD))?;
         let flag = Self::field_flag(field);
@@ -464,17 +530,6 @@ impl Provider for PassboltProvider {
             return Ok(());
         }
 
-        // No such resource: create one. Only a name-addressed convention secret
-        // reaches here — an id (`ref`) that resolves to nothing points at an
-        // externally managed resource that must exist, so we refuse rather than
-        // silently create a detached one.
-        if is_uuid(&coords.item) {
-            return Err(SecretSpecError::ProviderOperationFailed(format!(
-                "Passbolt resource '{}' does not exist; a ref must name an existing resource",
-                coords.item
-            )));
-        }
-
         let mut args = vec!["create", "resource", "--name", &coords.item, &flag, secret];
         if let Some(folder) = &self.config.folder_id {
             args.push("--folderParentID");
@@ -482,6 +537,73 @@ impl Provider for PassboltProvider {
         }
         self.run(&args)?;
         Ok(())
+    }
+
+    fn check_writable(&self, addr: Address<'_>) -> Result<()> {
+        if let Address::Native(native) = addr {
+            validate_field(native.field.as_deref().unwrap_or(DEFAULT_FIELD))?;
+            let Some(id) = self.resolve_id(&native.item)? else {
+                return Err(SecretSpecError::ProviderOperationFailed(format!(
+                    "Passbolt resource '{}' does not exist; a ref must name an existing resource",
+                    native.item
+                )));
+            };
+            if self.get_resource(&id)?.is_none() {
+                return Err(SecretSpecError::ProviderOperationFailed(format!(
+                    "Passbolt resource '{}' does not exist or is not accessible",
+                    native.item
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    fn get_many(&self, requests: &[(&str, Address<'_>)]) -> Result<HashMap<String, SecretString>> {
+        if requests.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let mut args = vec![
+            "list", "resource", "--json", "--column", "id", "--column", "name",
+        ];
+        if let Some(folder) = &self.config.folder_id {
+            args.extend(["--folder", folder]);
+        }
+        let listed: Vec<PassboltResource> = serde_json::from_str(&self.run(&args)?)?;
+        let mut by_name: HashMap<&str, Vec<&PassboltResource>> = HashMap::new();
+        for resource in &listed {
+            if let Some(name) = resource.name.as_deref() {
+                by_name.entry(name).or_default().push(resource);
+            }
+        }
+        let mut result = HashMap::new();
+        for (request_name, addr) in requests {
+            let coords = self.resolve_coords(*addr)?;
+            let field = validate_field(coords.field.as_deref().unwrap_or(DEFAULT_FIELD))?;
+            let id = if is_uuid(&coords.item) {
+                Some(coords.item.clone())
+            } else {
+                match by_name.get(coords.item.as_str()) {
+                    None => None,
+                    Some(matches) if matches.len() == 1 => matches[0].id.clone(),
+                    Some(_) => {
+                        return Err(SecretSpecError::ProviderOperationFailed(format!(
+                            "multiple Passbolt resources are named '{}'; use a resource UUID to disambiguate",
+                            coords.item
+                        )));
+                    }
+                }
+            };
+            if let Some(resource) = id
+                .as_deref()
+                .map(|id| self.get_resource(id))
+                .transpose()?
+                .flatten()
+                && let Some(value) = resource.field(field)
+            {
+                result.insert((*request_name).to_string(), SecretString::new(value.into()));
+            }
+        }
+        Ok(result)
     }
 }
 
@@ -530,10 +652,14 @@ mod tests {
 
     #[test]
     fn try_from_parses_template_folder_and_server() {
-        let c = config("passbolt://secretspec/{key}?folder=fid-123&server=https://pass.example.com");
+        let c =
+            config("passbolt://secretspec/{key}?folder=fid-123&server=https://pass.example.com");
         assert_eq!(c.name_template.as_deref(), Some("secretspec/{key}"));
         assert_eq!(c.folder_id.as_deref(), Some("fid-123"));
-        assert_eq!(c.server_address.as_deref(), Some("https://pass.example.com"));
+        assert_eq!(
+            c.server_address.as_deref(),
+            Some("https://pass.example.com")
+        );
     }
 
     #[test]
@@ -560,7 +686,10 @@ mod tests {
             let reparsed = PassboltConfig::try_from(&provider_url(&uri))
                 .unwrap_or_else(|e| panic!("uri {uri:?} failed to reparse: {e}"));
             let orig = config(spec);
-            assert_eq!(reparsed.name_template, orig.name_template, "template {spec}");
+            assert_eq!(
+                reparsed.name_template, orig.name_template,
+                "template {spec}"
+            );
             assert_eq!(reparsed.folder_id, orig.folder_id, "folder {spec}");
             assert_eq!(
                 reparsed.server_address, orig.server_address,
@@ -627,6 +756,7 @@ mod tests {
     fn validate_field_accepts_known_and_rejects_unknown() {
         assert_eq!(validate_field("password").unwrap(), "password");
         assert_eq!(validate_field("uri").unwrap(), "uri");
+        assert!(validate_field("name").is_err());
         let err = validate_field("passwrd").unwrap_err();
         assert!(err.to_string().contains("no `passwrd` field"), "{err}");
     }
@@ -642,7 +772,12 @@ mod tests {
             .collect();
         let envs = cmd
             .get_envs()
-            .filter_map(|(k, v)| Some((k.to_string_lossy().into_owned(), v?.to_string_lossy().into_owned())))
+            .filter_map(|(k, v)| {
+                Some((
+                    k.to_string_lossy().into_owned(),
+                    v?.to_string_lossy().into_owned(),
+                ))
+            })
             .collect();
         (args, envs)
     }
@@ -658,12 +793,21 @@ mod tests {
         let (args, envs) = command_args_envs(&auth);
 
         // Server address and key-file path are non-secret -> reliable flags.
-        assert!(args.windows(2).any(|w| w == ["--serverAddress", "https://pass.example.com"]));
-        assert!(args.windows(2).any(|w| w == ["--userPrivateKeyFile", "/keys/ada.asc"]));
+        assert!(
+            args.windows(2)
+                .any(|w| w == ["--serverAddress", "https://pass.example.com"])
+        );
+        assert!(
+            args.windows(2)
+                .any(|w| w == ["--userPrivateKeyFile", "/keys/ada.asc"])
+        );
 
         // The passphrase must NOT appear on the argv (world-readable via `ps`);
         // it is passed to the child via the env name the CLI reads.
-        assert!(!args.iter().any(|a| a.contains("s3cr3t")), "passphrase leaked to argv: {args:?}");
+        assert!(
+            !args.iter().any(|a| a.contains("s3cr3t")),
+            "passphrase leaked to argv: {args:?}"
+        );
         assert!(envs.contains(&("USERPASSWORD".into(), "s3cr3t".into())));
     }
 
@@ -687,7 +831,10 @@ mod tests {
             ..inline
         };
         let (args, envs) = command_args_envs(&both);
-        assert!(args.windows(2).any(|w| w == ["--userPrivateKeyFile", "/keys/ada.asc"]));
+        assert!(
+            args.windows(2)
+                .any(|w| w == ["--userPrivateKeyFile", "/keys/ada.asc"])
+        );
         assert!(!envs.iter().any(|(k, _)| k == "USERPRIVATEKEY"));
     }
 
@@ -714,8 +861,41 @@ mod tests {
 
     #[test]
     fn is_not_found_matches_cli_errors() {
-        assert!(is_not_found("getting resource: 404 Not Found"));
-        assert!(is_not_found("The resource does not exist"));
+        assert!(is_not_found(
+            "getting resource: API error (code 404): The resource does not exist."
+        ));
+        assert!(!is_not_found("404 Not Found"));
+        assert!(!is_not_found("resource type not found"));
         assert!(!is_not_found("some other failure"));
+    }
+
+    #[test]
+    fn registration_advertises_provider_credentials() {
+        assert_eq!(
+            crate::provider::credential_names_for_spec("passbolt://"),
+            &[PRIVATE_KEY_FILE, PRIVATE_KEY, PASSPHRASE]
+        );
+    }
+
+    #[test]
+    fn injected_credentials_override_environment_fallbacks() {
+        let _lock = crate::tests::scrub_resolution_env();
+        let mut provider = PassboltProvider::default();
+        let mut credentials = ProviderCredentials::new();
+        credentials.insert(PASSPHRASE.to_string(), SecretString::new("injected".into()));
+        provider.with_credentials(credentials);
+        assert_eq!(provider.cli_auth().passphrase.as_deref(), Some("injected"));
+    }
+
+    #[test]
+    fn empty_convention_write_fails_before_running_the_cli() {
+        let provider = PassboltProvider::default();
+        let err = provider
+            .set(
+                Address::convention("project", "default", "EMPTY"),
+                &SecretString::new(String::new().into()),
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("empty value"), "{err}");
     }
 }

@@ -390,7 +390,7 @@ Stores fall into two groups for `field`:
 | Store | Shape of one secret | `field` |
 |-------|---------------------|---------|
 | dotenv, env, pass, LastPass, Proton Pass, Bitwarden | a single value | Rejected: there is nothing to select |
-| 1Password, Vault KV, AWS Secrets Manager, keyring | a record of named parts | Selects the part: field label, map key, JSON key, account |
+| 1Password, Passbolt (0.17+), Vault KV, AWS Secrets Manager, keyring | a record of named parts | Selects the part: field label, resource attribute, map key, JSON key, account |
 
 `vault` is the only container coordinate. For every store except 1Password the
 container is part of the provider URI, not the ref:
@@ -419,6 +419,7 @@ chain, and each provider is asked for the same coordinates.
 | [Gopass (0.15+)](/providers/gopass/#use-existing-secrets) | Entry path, including any mount-point prefix | Rejected | Reads the entry | ✅ |
 | [LastPass](/providers/lastpass/#use-existing-secrets) | Item name | Rejected | Reads the item | ✅ |
 | [Proton Pass](/providers/protonpass/#use-existing-secrets) | Item title | Rejected | Reads the note | ✅ |
+| [Passbolt (0.17+)](/providers/passbolt/#secret-references) | Resource name or UUID | `password`, `username`, `uri`, or `description` | Reads `password` | ✅, existing resources only |
 | [Vault](/providers/vault/#use-existing-secrets) | KV path relative to the mount | Required (KV entries are maps) | Error | — (read-only) |
 | [OpenBao](/providers/openbao/#use-existing-secrets) (0.17+) | KV path relative to the mount | Required (KV entries are maps) | Error | — (read-only) |
 | [AWS Secrets Manager](/providers/awssm/#use-existing-secrets) | Secret name or ARN | JSON key | Whole secret string | — (read-only) |
